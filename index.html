@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Atlas AI – Interactive World Map Assistant</title>
+<meta name="description" content="Responsive world map with an AI-style assistant: search places, get weather, switch layers, find your location.">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#0f172a;--panel:#111c33;--panel2:#1b2845;--text:#e5ecff;--muted:#93a4c8;--accent:#38bdf8;--user:#2563eb;--radius:14px}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--text)}
+.app{display:grid;grid-template-columns:380px 1fr;height:100dvh}
+aside{display:flex;flex-direction:column;background:var(--panel);border-right:1px solid #24345a;min-height:0}
+header{padding:14px 16px;border-bottom:1px solid #24345a;display:flex;align-items:center;gap:10px}
+header h1{font-size:1.05rem;margin:0}
+header small{color:var(--muted)}
+.logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:grid;place-items:center;font-size:18px}
+#chat{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:0}
+.msg{max-width:90%;padding:10px 12px;border-radius:var(--radius);line-height:1.4;font-size:.93rem;white-space:pre-wrap;word-wrap:break-word}
+.bot{background:var(--panel2);align-self:flex-start;border-bottom-left-radius:4px}
+.me{background:var(--user);align-self:flex-end;border-bottom-right-radius:4px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 10px}
+.chips button{background:transparent;border:1px solid #2f4373;color:var(--accent);border-radius:999px;padding:5px 10px;font-size:.8rem;cursor:pointer}
+.chips button:hover{background:#1b2845}
+form{display:flex;gap:8px;padding:12px;border-top:1px solid #24345a}
+input[type=text]{flex:1;min-width:0;background:#0b1326;color:var(--text);border:1px solid #2f4373;border-radius:10px;padding:11px 12px;font-size:16px}
+form button{background:var(--accent);color:#06243a;border:0;border-radius:10px;padding:0 16px;font-weight:600;cursor:pointer}
+#map{height:100%;width:100%;background:#0b1326}
+.mapwrap{position:relative;min-height:0}
+.toggle{display:none}
+.leaflet-container{font-family:inherit}
+@media (max-width:800px){
+  .app{grid-template-columns:1fr;grid-template-rows:1fr auto;}
+  .mapwrap{order:1}
+  aside{order:2;border-right:0;border-top:1px solid #24345a;height:42dvh;transition:height .25s}
+  aside.collapsed{height:112px}
+  aside.collapsed #chat,aside.collapsed .chips{display:none}
+  .toggle{display:inline-block;margin-left:auto;background:none;border:1px solid #2f4373;color:var(--text);border-radius:8px;padding:4px 10px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside id="panel">
+    <header>
+      <div class="logo">🌍</div>
+      <div><h1>Atlas AI</h1><small>World map assistant</small></div>
+      <button class="toggle" id="toggle" aria-label="Toggle chat">▲▼</button>
+    </header>
+    <div id="chat" aria-live="polite"></div>
+    <div class="chips" id="chips"></div>
+    <form id="form" autocomplete="off">
+      <input type="text" id="input" placeholder="Try: show me Tokyo, weather in Paris…" aria-label="Ask Atlas AI">
+      <button type="submit">Send</button>
+    </form>
+  </aside>
+  <div class="mapwrap"><div id="map"></div></div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const layers = {
+  street: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}),
+  satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:18,attribution:'Tiles © Esri'}),
+  dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19,attribution:'© OpenStreetMap, © CARTO'}),
+  terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{maxZoom:17,attribution:'© OpenTopoMap'})
+};
+const map = L.map('map',{center:[20,0],zoom:2,minZoom:2,worldCopyJump:true,layers:[layers.dark]});
+L.control.layers({Dark:layers.dark,Street:layers.street,Satellite:layers.satellite,Terrain:layers.terrain}).addTo(map);
+L.control.scale().addTo(map);
+let marker=null, current='dark';
+const markers=[];
+
+const chat=document.getElementById('chat');
+function say(text,who='bot'){const d=document.createElement('div');d.className='msg '+who;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d}
+
+async function geocode(q){
+  const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q));
+  const j=await r.json(); return j[0]||null;
+}
+function place(lat,lon,label,zoom=11){
+  map.flyTo([lat,lon],zoom,{duration:1.4});
+  const m=L.marker([lat,lon]).addTo(map).bindPopup(label).openPopup();
+  markers.push(m);
+}
+const codes={0:'Clear sky',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Rime fog',51:'Light drizzle',53:'Drizzle',55:'Heavy drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',71:'Light snow',73:'Snow',75:'Heavy snow',80:'Rain showers',81:'Rain showers',82:'Violent showers',95:'Thunderstorm',96:'Thunderstorm with hail',99:'Thunderstorm with hail'};
+async function weather(lat,lon){
+  const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code`);
+  const c=(await r.json()).current;
+  return `${c.temperature_2m}°C, ${codes[c.weather_code]||'—'}, humidity ${c.relative_humidity_2m}%, wind ${c.wind_speed_10m} km/h`;
+}
+function setLayer(name){
+  Object.values(layers).forEach(l=>map.removeLayer(l)); layers[name].addTo(map); current=name;
+}
+async function handle(text){
+  const t=text.trim(), l=t.toLowerCase();
+  if(/^(help|what can you do)/.test(l))
+    return say('I can:\n• Show any place: "show me Tokyo"\n• Weather: "weather in Paris"\n• Layers: "satellite", "dark", "street", "terrain"\n• "where am I"\n• "zoom in / zoom out", "reset"\n• "clear markers"');
+  const lay=l.match(/\b(satellite|dark|street|terrain)\b/);
+  if(lay&&!/(show me|weather|find|go to)/.test(l)){setLayer(lay[1]);return say(`Switched to ${lay[1]} view.`)}
+  if(/zoom in/.test(l)){map.zoomIn();return say('Zoomed in.')}
+  if(/zoom out/.test(l)){map.zoomOut();return say('Zoomed out.')}
+  if(/^(reset|world)/.test(l)){map.flyTo([20,0],2);return say('Back to the world view.')}
+  if(/clear/.test(l)){markers.splice(0).forEach(m=>map.removeLayer(m));return say('Markers cleared.')}
+  if(/where am i|my location|locate me/.test(l)){
+    if(!navigator.geolocation) return say('Geolocation is not supported in this browser.');
+    say('Locating you…');
+    return navigator.geolocation.getCurrentPosition(p=>place(p.coords.latitude,p.coords.longitude,'You are here',13),()=>say('Location permission was denied.'));
+  }
+  const w=l.match(/weather (?:in|at|for|of)?\s*(.+)/);
+  const s=l.match(/^(?:show me|show|go to|find|take me to|fly to|where is|zoom to)\s+(.+)/);
+  const q=(w&&w[1])||(s&&s[1])||t;
+  const wait=say('Searching…');
+  try{
+    const g=await geocode(q);
+    if(!g){wait.textContent=`I couldn't find "${q}". Try a city or country name.`;return}
+    const name=g.display_name.split(',').slice(0,2).join(',');
+    const z=g.addresstype==='country'?5:g.addresstype==='state'?7:11;
+    let info=`📍 ${g.display_name}`;
+    place(+g.lat,+g.lon,name,z);
+    if(w){info+=`\n🌤 ${await weather(g.lat,g.lon)}`}
+    else info+='\nTip: ask "weather in '+q+'".';
+    wait.textContent=info;
+  }catch(e){wait.textContent='Network problem – please try again.'}
+}
+document.getElementById('form').addEventListener('submit',e=>{
+  e.preventDefault();const i=document.getElementById('input');const v=i.value.trim();if(!v)return;
+  say(v,'me');i.value='';handle(v);
+});
+const chips=document.getElementById('chips');
+['Show me Tokyo','Weather in London','Satellite','Where am I','Show me Brazil'].forEach(c=>{
+  const b=document.createElement('button');b.type='button';b.textContent=c;
+  b.onclick=()=>{say(c,'me');handle(c)};chips.appendChild(b);
+});
+document.getElementById('toggle').onclick=()=>{document.getElementById('panel').classList.toggle('collapsed');setTimeout(()=>map.invalidateSize(),300)};
+window.addEventListener('resize',()=>map.invalidateSize());
+say('Hi! I\'m Atlas AI 🌍 Ask me to show any place, check weather, or change the map style. Type "help" to see everything I can do.');
+</script>
+</body>
+</html>
