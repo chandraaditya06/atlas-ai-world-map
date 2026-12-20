@@ -3,9 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Atlas AI – Interactive World Map Assistant</title>
-<meta name="description" content="Responsive world map with an AI-style assistant: search places, get weather, switch layers, find your location.">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<title>Atlas AI – Google Maps with Live Location</title>
 <style>
 :root{--bg:#0f172a;--panel:#111c33;--panel2:#1b2845;--text:#e5ecff;--muted:#93a4c8;--accent:#38bdf8;--user:#2563eb;--radius:14px}
 *{box-sizing:border-box}
@@ -16,27 +14,28 @@ header{padding:14px 16px;border-bottom:1px solid #24345a;display:flex;align-item
 header h1{font-size:1.05rem;margin:0}
 header small{color:var(--muted)}
 .logo{width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:grid;place-items:center;font-size:18px}
+#status{padding:8px 16px;font-size:.8rem;color:var(--muted);border-bottom:1px solid #24345a}
 #chat{flex:1;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px;min-height:0}
 .msg{max-width:90%;padding:10px 12px;border-radius:var(--radius);line-height:1.4;font-size:.93rem;white-space:pre-wrap;word-wrap:break-word}
 .bot{background:var(--panel2);align-self:flex-start;border-bottom-left-radius:4px}
 .me{background:var(--user);align-self:flex-end;border-bottom-right-radius:4px}
 .chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 10px}
 .chips button{background:transparent;border:1px solid #2f4373;color:var(--accent);border-radius:999px;padding:5px 10px;font-size:.8rem;cursor:pointer}
-.chips button:hover{background:#1b2845}
 form{display:flex;gap:8px;padding:12px;border-top:1px solid #24345a}
 input[type=text]{flex:1;min-width:0;background:#0b1326;color:var(--text);border:1px solid #2f4373;border-radius:10px;padding:11px 12px;font-size:16px}
 form button{background:var(--accent);color:#06243a;border:0;border-radius:10px;padding:0 16px;font-weight:600;cursor:pointer}
-#map{height:100%;width:100%;background:#0b1326}
 .mapwrap{position:relative;min-height:0}
+#map{height:100%;width:100%}
+#follow{position:absolute;right:12px;bottom:110px;z-index:5;background:#fff;color:#1a73e8;border:0;border-radius:50%;width:48px;height:48px;font-size:22px;box-shadow:0 2px 8px rgba(0,0,0,.4);cursor:pointer}
+#follow.on{background:#1a73e8;color:#fff}
 .toggle{display:none}
-.leaflet-container{font-family:inherit}
 @media (max-width:800px){
-  .app{grid-template-columns:1fr;grid-template-rows:1fr auto;}
-  .mapwrap{order:1}
+  .app{grid-template-columns:1fr;grid-template-rows:1fr auto}
   aside{order:2;border-right:0;border-top:1px solid #24345a;height:42dvh;transition:height .25s}
   aside.collapsed{height:112px}
-  aside.collapsed #chat,aside.collapsed .chips{display:none}
+  aside.collapsed #chat,aside.collapsed .chips,aside.collapsed #status{display:none}
   .toggle{display:inline-block;margin-left:auto;background:none;border:1px solid #2f4373;color:var(--text);border-radius:8px;padding:4px 10px}
+  #follow{bottom:130px}
 }
 </style>
 </head>
@@ -45,9 +44,10 @@ form button{background:var(--accent);color:#06243a;border:0;border-radius:10px;p
   <aside id="panel">
     <header>
       <div class="logo">🌍</div>
-      <div><h1>Atlas AI</h1><small>World map assistant</small></div>
+      <div><h1>Atlas AI</h1><small>Google Maps assistant</small></div>
       <button class="toggle" id="toggle" aria-label="Toggle chat">▲▼</button>
     </header>
+    <div id="status">📡 Waiting for location…</div>
     <div id="chat" aria-live="polite"></div>
     <div class="chips" id="chips"></div>
     <form id="form" autocomplete="off">
@@ -55,58 +55,98 @@ form button{background:var(--accent);color:#06243a;border:0;border-radius:10px;p
       <button type="submit">Send</button>
     </form>
   </aside>
-  <div class="mapwrap"><div id="map"></div></div>
+  <div class="mapwrap">
+    <div id="map"></div>
+    <button id="follow" class="on" title="Follow my location" aria-label="Follow my location">◎</button>
+  </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const layers = {
-  street: L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}),
-  satellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:18,attribution:'Tiles © Esri'}),
-  dark: L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19,attribution:'© OpenStreetMap, © CARTO'}),
-  terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',{maxZoom:17,attribution:'© OpenTopoMap'})
-};
-const map = L.map('map',{center:[20,0],zoom:2,minZoom:2,worldCopyJump:true,layers:[layers.dark]});
-L.control.layers({Dark:layers.dark,Street:layers.street,Satellite:layers.satellite,Terrain:layers.terrain}).addTo(map);
-L.control.scale().addTo(map);
-let marker=null, current='dark';
-const markers=[];
+/* ===== PUT YOUR GOOGLE MAPS API KEY HERE =====
+   Get one: console.cloud.google.com → enable "Maps JavaScript API" and "Geocoding API"
+   → Credentials → Create API key. Restrict it to your site:
+   https://chandraaditya06.github.io/*  (HTTP referrers)                          */
+const GOOGLE_MAPS_API_KEY = "YOUR_API_KEY_HERE";
 
 const chat=document.getElementById('chat');
 function say(text,who='bot'){const d=document.createElement('div');d.className='msg '+who;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;return d}
 
-async function geocode(q){
-  const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+encodeURIComponent(q));
-  const j=await r.json(); return j[0]||null;
+let map, geocoder, meMarker, accCircle, watchId=null, following=true, firstFix=true;
+const pins=[];
+
+function loadMaps(){
+  if(!GOOGLE_MAPS_API_KEY||GOOGLE_MAPS_API_KEY==="YOUR_API_KEY_HERE"){
+    document.getElementById('map').innerHTML='<div style="padding:24px;max-width:520px">⚠️ Add your Google Maps API key in <code>index.html</code> (the <code>GOOGLE_MAPS_API_KEY</code> line) to load the map.</div>';
+    say('The map needs a Google Maps API key. Open index.html and set GOOGLE_MAPS_API_KEY.');
+    return;
+  }
+  const s=document.createElement('script');
+  s.src=`https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(GOOGLE_MAPS_API_KEY)}&callback=initMap&loading=async&v=weekly`;
+  s.async=true;s.onerror=()=>say('Could not load Google Maps. Check your key and internet connection.');
+  document.head.appendChild(s);
 }
-function place(lat,lon,label,zoom=11){
-  map.flyTo([lat,lon],zoom,{duration:1.4});
-  const m=L.marker([lat,lon]).addTo(map).bindPopup(label).openPopup();
-  markers.push(m);
+window.gm_authFailure=()=>say('Google rejected the API key. Check that the Maps JavaScript API is enabled and the referrer restriction matches this site.');
+
+window.initMap=function(){
+  map=new google.maps.Map(document.getElementById('map'),{
+    center:{lat:20,lng:0},zoom:2,minZoom:2,mapTypeId:'roadmap',
+    fullscreenControl:true,streetViewControl:true,mapTypeControl:true,
+    mapTypeControlOptions:{style:google.maps.MapTypeControlStyle.DROPDOWN_MENU}
+  });
+  geocoder=new google.maps.Geocoder();
+  map.addListener('dragstart',()=>setFollow(false));
+  startTracking();
+};
+
+function setFollow(v){following=v;document.getElementById('follow').classList.toggle('on',v)}
+document.getElementById('follow').onclick=()=>{
+  setFollow(true);
+  if(meMarker){map.panTo(meMarker.getPosition());if(map.getZoom()<15)map.setZoom(16)}
+  else startTracking();
+};
+
+function startTracking(){
+  const st=document.getElementById('status');
+  if(!navigator.geolocation){st.textContent='❌ Geolocation not supported.';return}
+  if(watchId!==null)return;
+  watchId=navigator.geolocation.watchPosition(pos=>{
+    const p={lat:pos.coords.latitude,lng:pos.coords.longitude},acc=pos.coords.accuracy;
+    if(!meMarker){
+      meMarker=new google.maps.Marker({position:p,map,title:'You are here',zIndex:999,
+        icon:{path:google.maps.SymbolPath.CIRCLE,scale:9,fillColor:'#4285F4',fillOpacity:1,strokeColor:'#fff',strokeWeight:3}});
+      accCircle=new google.maps.Circle({map,center:p,radius:acc,strokeColor:'#4285F4',strokeOpacity:.4,strokeWeight:1,fillColor:'#4285F4',fillOpacity:.12});
+    }else{meMarker.setPosition(p);accCircle.setCenter(p);accCircle.setRadius(acc)}
+    if(firstFix){map.setZoom(16);map.setCenter(p);firstFix=false;say('📍 Found you! Your location updates live as you move.')}
+    else if(following)map.panTo(p);
+    st.textContent=`📡 Live: ${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} (±${Math.round(acc)} m)`;
+  },err=>{
+    st.textContent='❌ '+(err.code===1?'Location permission denied.':'Could not get location.');
+  },{enableHighAccuracy:true,maximumAge:1000,timeout:20000});
 }
-const codes={0:'Clear sky',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Rime fog',51:'Light drizzle',53:'Drizzle',55:'Heavy drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',71:'Light snow',73:'Snow',75:'Heavy snow',80:'Rain showers',81:'Rain showers',82:'Violent showers',95:'Thunderstorm',96:'Thunderstorm with hail',99:'Thunderstorm with hail'};
+
+function geocode(q){
+  return new Promise((res,rej)=>geocoder.geocode({address:q},(r,s)=>s==='OK'?res(r[0]):s==='ZERO_RESULTS'?res(null):rej(s)));
+}
+const codes={0:'Clear sky',1:'Mostly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',51:'Drizzle',61:'Light rain',63:'Rain',65:'Heavy rain',71:'Light snow',73:'Snow',80:'Rain showers',95:'Thunderstorm'};
 async function weather(lat,lon){
   const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code`);
   const c=(await r.json()).current;
   return `${c.temperature_2m}°C, ${codes[c.weather_code]||'—'}, humidity ${c.relative_humidity_2m}%, wind ${c.wind_speed_10m} km/h`;
 }
-function setLayer(name){
-  Object.values(layers).forEach(l=>map.removeLayer(l)); layers[name].addTo(map); current=name;
-}
 async function handle(text){
-  const t=text.trim(), l=t.toLowerCase();
+  const t=text.trim(),l=t.toLowerCase();
+  if(!map)return say('The map is not loaded yet (check the API key).');
   if(/^(help|what can you do)/.test(l))
-    return say('I can:\n• Show any place: "show me Tokyo"\n• Weather: "weather in Paris"\n• Layers: "satellite", "dark", "street", "terrain"\n• "where am I"\n• "zoom in / zoom out", "reset"\n• "clear markers"');
-  const lay=l.match(/\b(satellite|dark|street|terrain)\b/);
-  if(lay&&!/(show me|weather|find|go to)/.test(l)){setLayer(lay[1]);return say(`Switched to ${lay[1]} view.`)}
-  if(/zoom in/.test(l)){map.zoomIn();return say('Zoomed in.')}
-  if(/zoom out/.test(l)){map.zoomOut();return say('Zoomed out.')}
-  if(/^(reset|world)/.test(l)){map.flyTo([20,0],2);return say('Back to the world view.')}
-  if(/clear/.test(l)){markers.splice(0).forEach(m=>map.removeLayer(m));return say('Markers cleared.')}
-  if(/where am i|my location|locate me/.test(l)){
-    if(!navigator.geolocation) return say('Geolocation is not supported in this browser.');
-    say('Locating you…');
-    return navigator.geolocation.getCurrentPosition(p=>place(p.coords.latitude,p.coords.longitude,'You are here',13),()=>say('Location permission was denied.'));
+    return say('I can:\n• "show me Tokyo" – fly to a place\n• "weather in Paris"\n• "satellite", "hybrid", "terrain", "roadmap"\n• "where am I" / "follow me" – back to your live location\n• "zoom in" / "zoom out", "reset", "clear markers"');
+  const lay=l.match(/^(satellite|hybrid|terrain|roadmap|street)$/);
+  if(lay){map.setMapTypeId(lay[1]==='street'?'roadmap':lay[1]);return say(`Switched to ${lay[1]} view.`)}
+  if(/zoom in/.test(l)){map.setZoom(map.getZoom()+1);return say('Zoomed in.')}
+  if(/zoom out/.test(l)){map.setZoom(map.getZoom()-1);return say('Zoomed out.')}
+  if(/^(reset|world)/.test(l)){setFollow(false);map.setZoom(2);map.setCenter({lat:20,lng:0});return say('Back to the world view.')}
+  if(/clear/.test(l)){pins.splice(0).forEach(m=>m.setMap(null));return say('Markers cleared.')}
+  if(/where am i|my location|locate me|follow me/.test(l)){
+    document.getElementById('follow').click();
+    return say(meMarker?'Following your live location.':'Waiting for your location – allow permission when prompted.');
   }
   const w=l.match(/weather (?:in|at|for|of)?\s*(.+)/);
   const s=l.match(/^(?:show me|show|go to|find|take me to|fly to|where is|zoom to)\s+(.+)/);
@@ -114,28 +154,32 @@ async function handle(text){
   const wait=say('Searching…');
   try{
     const g=await geocode(q);
-    if(!g){wait.textContent=`I couldn't find "${q}". Try a city or country name.`;return}
-    const name=g.display_name.split(',').slice(0,2).join(',');
-    const z=g.addresstype==='country'?5:g.addresstype==='state'?7:11;
-    let info=`📍 ${g.display_name}`;
-    place(+g.lat,+g.lon,name,z);
-    if(w){info+=`\n🌤 ${await weather(g.lat,g.lon)}`}
-    else info+='\nTip: ask "weather in '+q+'".';
+    if(!g){wait.textContent=`I couldn't find "${q}".`;return}
+    setFollow(false);
+    const loc=g.geometry.location;
+    if(g.geometry.viewport)map.fitBounds(g.geometry.viewport);else{map.setCenter(loc);map.setZoom(12)}
+    const m=new google.maps.Marker({map,position:loc,title:g.formatted_address,animation:google.maps.Animation.DROP});
+    pins.push(m);
+    let info='📍 '+g.formatted_address;
+    if(w)info+='\n🌤 '+await weather(loc.lat(),loc.lng());
+    else info+=`\nTip: ask "weather in ${q}".`;
     wait.textContent=info;
-  }catch(e){wait.textContent='Network problem – please try again.'}
+  }catch(e){wait.textContent='Search failed ('+e+'). Is the Geocoding API enabled for your key?'}
 }
 document.getElementById('form').addEventListener('submit',e=>{
-  e.preventDefault();const i=document.getElementById('input');const v=i.value.trim();if(!v)return;
+  e.preventDefault();const i=document.getElementById('input'),v=i.value.trim();if(!v)return;
   say(v,'me');i.value='';handle(v);
 });
-const chips=document.getElementById('chips');
-['Show me Tokyo','Weather in London','Satellite','Where am I','Show me Brazil'].forEach(c=>{
+['Show me Tokyo','Weather in London','Satellite','Where am I','Roadmap'].forEach(c=>{
   const b=document.createElement('button');b.type='button';b.textContent=c;
-  b.onclick=()=>{say(c,'me');handle(c)};chips.appendChild(b);
+  b.onclick=()=>{say(c,'me');handle(c)};document.getElementById('chips').appendChild(b);
 });
-document.getElementById('toggle').onclick=()=>{document.getElementById('panel').classList.toggle('collapsed');setTimeout(()=>map.invalidateSize(),300)};
-window.addEventListener('resize',()=>map.invalidateSize());
-say('Hi! I\'m Atlas AI 🌍 Ask me to show any place, check weather, or change the map style. Type "help" to see everything I can do.');
+document.getElementById('toggle').onclick=()=>{
+  document.getElementById('panel').classList.toggle('collapsed');
+  setTimeout(()=>map&&google.maps.event.trigger(map,'resize'),300);
+};
+say('Hi! I\'m Atlas AI 🌍 Allow location access and your live position shows on the map. Ask me to show any place or check the weather. Type "help" for more.');
+loadMaps();
 </script>
 </body>
 </html>
